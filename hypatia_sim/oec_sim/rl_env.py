@@ -33,6 +33,7 @@ except ImportError:                                    # pragma: no cover
     spaces = None
 
 OBS_DIM = 16   # 12 task features (incl. 4-way depth one-hot) + 4 context
+OBS_DIM_BANDWIDTH = 17 # New observation size adding bandwidth as feature
 N_ACTIONS = 6
 DEFER, DROP = 4, 5
 
@@ -57,9 +58,15 @@ class OECDepthEnv:
     """Per-(slot, task) decision-point env. Not a full gymnasium.Env
     subclass at import time (gymnasium may be absent); becomes one via
     _make_gym_env() below when gymnasium is installed."""
+    def __init__(self, topo, seed=None, tasks=None, bandwidth_aware=False,
+                 reward_mode="original"):
+        if reward_mode not in ("original", "unified_delta"):
+            raise ValueError(f"Unsupported PPO reward mode: {reward_mode}")
 
-    def __init__(self, topo, seed=None, tasks=None):
         self.topo = topo
+        self.bandwidth_aware = bandwidth_aware
+        self.reward_mode = reward_mode
+        self.obs_dim = OBS_DIM_BANDWIDTH if bandwidth_aware else OBS_DIM
         self.isl_index = {(min(a, b), max(a, b)): l
                           for l, (a, b) in enumerate(topo.isl_pairs)}
         self.static = R.StaticRouter(topo)
@@ -145,7 +152,7 @@ class OECDepthEnv:
 
     def _obs(self):
         if self.t >= C.N_SLOTS or not self._active_queue:
-            return np.zeros(OBS_DIM, dtype=np.float32)
+            return np.zeros(self.obs_dim, dtype=np.float32)
         k = self._active_queue[0]
         task_feat = _task_obs(k, self.t, self.topo, self.isl_index)      # 15
         active = [kk for kk in self.tasks
@@ -157,7 +164,14 @@ class OECDepthEnv:
             np.mean([kk.freshness(self.t * C.SLOT_S) for kk in active])
             if active else 1.0,
         ], dtype=np.float32)
-        return np.concatenate([task_feat, ctx])[:OBS_DIM].astype(np.float32)
+        obs = np.concatenate([task_feat, ctx])
+        if self.bandwidth_aware:
+                bandwidth_feature = np.array(
+                     [C.GS_RATE_BPS / 4e6],
+                     dtype=np.float32,
+                )
+                obs = np.concatenate([obs, bandwidth_feature])
+        return obs.astype(np.float32)
 
     def action_masks(self):
         if self.t >= C.N_SLOTS or not self._active_queue:
@@ -173,7 +187,12 @@ class OECDepthEnv:
 
     def step(self, action):
         k = self._active_queue[0]
-        u_before = k.delivered_utility
+
+        if self.reward_mode == "unified_delta":
+            utility_before = utility.run_utility(self.tasks)[0]
+        else:
+            u_before = k.delivered_utility
+
         if action < len(C.DEPTHS):
             k.depth = C.DEPTHS[int(action)]
             self._execute_one(k)
@@ -184,18 +203,25 @@ class OECDepthEnv:
             k.dropped = True
             k.dropped_slot = self.t
             self._active_queue.pop(0)
-        dJ = k.delivered_utility - u_before
+
+        if self.reward_mode == "original":
+            dJ = k.delivered_utility - u_before
 
         self._done = False
         self._advance_to_next_decision()
-        potential = self._potential()
-        reward = dJ + (0.999 * potential - self._prev_potential)
-        self._prev_potential = potential
+
+        if self.reward_mode == "unified_delta":
+            utility_after = utility.run_utility(self.tasks)[0]
+            reward = utility_after - utility_before
+        else:
+            potential = self._potential()
+            reward = dJ + (0.999 * potential - self._prev_potential)
+            self._prev_potential = potential
+
         terminated = self.t >= C.N_SLOTS
         return self._obs(), reward, terminated, False, {}
 
-
-def make_gym_env(topo, seed=None, tasks=None):
+def make_gym_env(topo, seed=None, tasks=None, gs_rate_bps=None, bandwidth_aware=False, reward_mode="original"):
     """Wrap OECDepthEnv as a real gymnasium.Env (needs `pip install
     gymnasium`); raises ImportError with an actionable message otherwise."""
     if gym is None:
@@ -207,19 +233,53 @@ def make_gym_env(topo, seed=None, tasks=None):
 
         def __init__(self):
             super().__init__()
-            self._env = OECDepthEnv(topo, seed=seed, tasks=tasks)
-            self.observation_space = spaces.Box(-10.0, 10.0, shape=(OBS_DIM,),
-                                                dtype=np.float32)
+            self._gs_rate_bps = gs_rate_bps
+
+            if self._gs_rate_bps is None:
+                self._env = OECDepthEnv(
+                    topo,
+                    seed=seed,
+                    tasks=tasks,
+                    bandwidth_aware=bandwidth_aware,
+                    reward_mode=reward_mode,
+                )
+            else:
+                with C.config_override(GS_RATE_BPS=self._gs_rate_bps):
+                    self._env = OECDepthEnv(
+                        topo,
+                        seed=seed,
+                        tasks=tasks,
+                        bandwidth_aware=bandwidth_aware,
+                        reward_mode=reward_mode,
+                    )
+
+            self.observation_space = spaces.Box(
+                -10.0,
+                10.0,
+                shape=(self._env.obs_dim,),
+                dtype=np.float32
+            )
             self.action_space = spaces.Discrete(N_ACTIONS)
 
         def reset(self, *, seed=None, options=None):
-            obs, info = self._env.reset(seed=seed)
-            return obs, info
+            if self._gs_rate_bps is None:
+                return self._env.reset(seed=seed)
+
+            with C.config_override(GS_RATE_BPS=self._gs_rate_bps):
+                return self._env.reset(seed=seed)
 
         def step(self, action):
-            return self._env.step(action)
+            if self._gs_rate_bps is None:
+                return self._env.step(action)
+
+            with C.config_override(GS_RATE_BPS=self._gs_rate_bps):
+                return self._env.step(action)
 
         def action_masks(self):
-            return self._env.action_masks()
+            if self._gs_rate_bps is None:
+                return self._env.action_masks()
+
+            with C.config_override(GS_RATE_BPS=self._gs_rate_bps):
+                return self._env.action_masks()
 
     return _GymOECDepthEnv()

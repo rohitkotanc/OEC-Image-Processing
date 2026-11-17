@@ -409,9 +409,31 @@ def main(argv=None):
                    help='write outputs to oec_scenario<suffix>/ instead, so a '
                         'second scenario (e.g. the coupling comparison) can be '
                         'committed alongside the canonical run')
+    p.add_argument('--ppo', action='store_true',
+                   help='include a trained PPO scheduler')
+    p.add_argument('--ppo-model', default='ppo_oec.zip',
+                   help='path to the PPO checkpoint')
     args = p.parse_args(argv)
+
+    if args.ppo and not args.out_suffix:
+        p.error('--ppo requires --out-suffix to protect existing results')
+
+    if args.ppo:
+        from pathlib import Path
+        if not Path(args.ppo_model).is_file():
+            p.error(f'PPO checkpoint not found: {args.ppo_model}')
+
     C.apply_scenario(args.scenario)
     C.apply_utility_mode(args.utility)
+
+    if args.ppo:
+        output_dir = Path(C.OUT_DIR + args.out_suffix)
+        if output_dir.exists():
+            p.error(
+                f'PPO output directory already exists: {output_dir}. '
+                'Choose a new --out-suffix to preserve existing results.'
+            )
+
     if args.out_suffix:
         global GOLDEN_PATH
         C.OUT_DIR = C.OUT_DIR + args.out_suffix
@@ -430,6 +452,12 @@ def main(argv=None):
     if args.twolevel:
         from .twolevel import TwoLevelMPCScheduler
         extra_makers.append(lambda tp, tk: TwoLevelMPCScheduler(tp, tk))
+
+    if args.ppo:
+        from .rl_train import RLScheduler
+        extra_makers.append(
+            lambda tp, tk: RLScheduler(tp, tk, model_path=args.ppo_model)
+        )
 
     print('Running schedulers...')
     results = run_schedulers(topo, extra_makers=extra_makers)

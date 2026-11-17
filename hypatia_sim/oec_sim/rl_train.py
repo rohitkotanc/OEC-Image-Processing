@@ -45,7 +45,7 @@ def _require_sb3():
 
 
 def train(timesteps=5_000_000, train_rates_mbps=(1.5, 2.0, 2.5),
-          n_train_seeds=100, out_path='ppo_oec.zip'):
+          n_train_seeds=100, out_path='ppo_oec.zip', utility_mode='legacy', bandwidth_aware=False, reward_mode='original'):
     _require_sb3()
     import numpy as np
     from sb3_contrib import MaskablePPO
@@ -53,7 +53,8 @@ def train(timesteps=5_000_000, train_rates_mbps=(1.5, 2.0, 2.5),
     from stable_baselines3.common.vec_env import DummyVecEnv
 
     from .rl_env import make_gym_env, N_ACTIONS
-
+    C.apply_utility_mode(utility_mode)
+    print(f'Training PPO with utility={C.UTIL_MODE}')
     topo = T.build_topology()
 
     def _mask_fn(env):
@@ -61,8 +62,13 @@ def train(timesteps=5_000_000, train_rates_mbps=(1.5, 2.0, 2.5),
 
     def _make(rate_mbps, seed):
         def _thunk():
-            with C.config_override(GS_RATE_BPS=rate_mbps * 1e6):
-                env = make_gym_env(topo, seed=seed)
+            env = make_gym_env(
+                topo,
+                seed=seed,
+                gs_rate_bps=rate_mbps * 1e6,
+                bandwidth_aware=bandwidth_aware,
+                reward_mode=reward_mode,
+            )
             return ActionMasker(env, _mask_fn)
         return _thunk
 
@@ -92,8 +98,20 @@ class RLScheduler(_Base):
         _require_sb3()
         from sb3_contrib import MaskablePPO
         self.model = MaskablePPO.load(model_path)
-        from .rl_env import OECDepthEnv
-        self._env = OECDepthEnv(topo, tasks=tasks)
+        from .rl_env import OECDepthEnv, OBS_DIM, OBS_DIM_BANDWIDTH
+
+        obs_dim = self.model.observation_space.shape[0]
+
+        if obs_dim not in (OBS_DIM, OBS_DIM_BANDWIDTH):
+            raise ValueError(
+                f"Unsupported PPO observation dimension: {obs_dim}"
+            )
+
+        self._env = OECDepthEnv(
+            topo,
+            tasks=tasks,
+            bandwidth_aware=(obs_dim == OBS_DIM_BANDWIDTH),
+        )
 
     def run(self):
         import time as _time
@@ -142,6 +160,21 @@ if __name__ == '__main__':
     pt = sub.add_parser('train')
     pt.add_argument('--timesteps', type=int, default=5_000_000)
     pt.add_argument('--out', default='ppo_oec.zip')
+    pt.add_argument('--utility', default='legacy',
+                    choices=('legacy', 'unified'))
+    pt.add_argument('--bandwidth-aware', action='store_true')
+    pt.add_argument(
+        '--reward-mode',
+        default='original',
+        choices=('original', 'unified_delta'),
+        help='PPO training reward: original shaping or unified utility delta',
+    )
     args = p.parse_args()
     if args.cmd == 'train':
-        train(timesteps=args.timesteps, out_path=args.out)
+        train(
+            timesteps=args.timesteps,
+            out_path=args.out,
+            utility_mode=args.utility,
+            bandwidth_aware=args.bandwidth_aware,
+            reward_mode=args.reward_mode,
+        )

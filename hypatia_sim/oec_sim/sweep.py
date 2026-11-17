@@ -25,6 +25,10 @@ from .schedulers import GreedyScheduler, MPCScheduler
 RATES_MBPS = [0.75, 1.0, 1.5, 2.0, 3.0, 4.0]
 SEEDS = [42, 43, 44, 45, 46]
 
+# PPO evaluation uses held-out seeds across multiple bandwidth settings.
+PPO_EVAL_SEEDS = list(range(100, 120))
+PPO_EVAL_RATES_MBPS = [0.75, 1.0, 2.0, 3.0, 4.0]
+
 # Routing only has leverage where the FABRIC is scarce. Under gbs-limited the
 # per-GBS aggregate budget is >=12x tighter than any ISL a route could cross,
 # so ISL contention is mathematically unreachable and every routing variant
@@ -631,6 +635,92 @@ def run_realistic_bigdata_routing(rate_grid_mbps=REALISTIC_ROUTING_RATE_GRID_MBP
                                                    quick, workers)
 
 
+def run_ppo_eval(legacy_path, unified_path, quick=False):
+    from .rl_train import RLScheduler
+
+    rates = PPO_EVAL_RATES_MBPS
+    seeds = PPO_EVAL_SEEDS
+    if quick:
+        rates = [2.0]
+        seeds = seeds[:2]
+
+    from datetime import datetime
+
+    os.makedirs(OUT_DIR, exist_ok=True)
+    topo = T.build_topology()
+    rows = []
+
+    run_type = 'quick' if quick else 'full'
+    timestamp = datetime.now().strftime('%Y%m%d_%H%M%S_%f')
+    filename = f'results_ppo_eval_integrated_{run_type}_{timestamp}.csv'
+    path = os.path.join(OUT_DIR, filename)
+
+    # Exclusive creation prevents overwriting existing experiment results.
+    with open(path, 'x', newline=''):
+        pass
+
+    def save_row(row):
+        rows.append(row)
+        with open(path, 'a', newline='') as f:
+            writer = csv.DictWriter(f, fieldnames=list(row.keys()))
+            if len(rows) == 1:
+                writer.writeheader()
+            writer.writerow(row)
+            f.flush()
+
+    for rate in rates:
+        with C.config_override(GS_RATE_BPS=rate * 1e6):
+            for seed in seeds:
+                with C.config_override(RNG_SEED=seed):
+                    makers = [
+                        ('mpc', lambda tp, tk: MPCScheduler(tp, tk)),
+                        ('greedy-adaptive',
+                         lambda tp, tk: GreedyScheduler(tp, tk, depth=None)),
+                        ('greedy-fixed-2',
+                         lambda tp, tk: GreedyScheduler(tp, tk, depth=2)),
+                        ('greedy-fixed-4',
+                         lambda tp, tk: GreedyScheduler(tp, tk, depth=4)),
+                        ('greedy-fixed-8',
+                         lambda tp, tk: GreedyScheduler(tp, tk, depth=8)),
+                        ('greedy-fixed-16',
+                         lambda tp, tk: GreedyScheduler(tp, tk, depth=16)),
+                    ]
+
+                    for name, make in makers:
+                        tk = TK.generate_tasks(topo)
+                        tot_img = sum(k.n_images for k in tk)
+                        sched = make(topo, tk)
+                        t0 = time.time()
+                        hist = sched.run()
+                        wall_s = time.time() - t0
+                        save_row(_row(rate, seed, name, tk, hist,
+                                         tot_img, wall_s, obj=sched))
+                        print(f'  rate={rate:4.2f}Mbps seed={seed:3d} '
+                              f'{name:16s} util={hist["utility"][-1]:7.2f} '
+                              f'({wall_s:5.1f}s)', flush=True)
+
+                    ppo_makers = [
+                        ('ppo-legacy', legacy_path),
+                        ('ppo-unified', unified_path),
+                    ]
+
+                    for name, model_path in ppo_makers:
+                        tk = TK.generate_tasks(topo)
+                        tot_img = sum(k.n_images for k in tk)
+                        sched = RLScheduler(topo, tk, model_path=model_path)
+                        sched.name = name
+                        t0 = time.time()
+                        hist = sched.run()
+                        wall_s = time.time() - t0
+                        save_row(_row(rate, seed, name, tk, hist,
+                                         tot_img, wall_s, obj=sched))
+                        print(f'  rate={rate:4.2f}Mbps seed={seed:3d} '
+                              f'{name:16s} util={hist["utility"][-1]:7.2f} '
+                              f'({wall_s:5.1f}s)', flush=True)
+    print(f'wrote {len(rows)} rows -> {os.path.relpath(path)}')
+    return rows
+
+
 if __name__ == '__main__':
     import argparse
     ap = argparse.ArgumentParser()
@@ -661,9 +751,17 @@ if __name__ == '__main__':
                          "run grid combos in parallel across (default 16)")
     ap.add_argument('--utility', default=C.UTIL_MODE,
                     choices=('legacy', 'unified'))
+    ap.add_argument('--ppo-eval', action='store_true',
+                    help='Compare PPO models against MPC and greedy baselines')
+    ap.add_argument('--ppo-legacy', default='ppo_legacy_corrected.zip',
+                    help='Path to the legacy PPO checkpoint')
+    ap.add_argument('--ppo-unified', default='ppo_unified.zip',
+                    help='Path to the unified PPO checkpoint')
     args = ap.parse_args()
     C.apply_utility_mode(args.utility)
-    if args.realistic_isl:
+    if args.ppo_eval:
+        run_ppo_eval(args.ppo_legacy, args.ppo_unified, quick=args.quick)
+    elif args.realistic_isl:
         run_realistic_isl(quick=args.quick)
     elif args.realistic_gsl:
         run_realistic_gsl(quick=args.quick)
