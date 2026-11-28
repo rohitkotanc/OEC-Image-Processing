@@ -1,0 +1,27 @@
+{
+  "scenario": "gbs-limited",
+  "utility_mode": "unified",
+  "rate_grid_mbps": [
+    [
+      100.0,
+      100.0,
+      2.0
+    ]
+  ],
+  "seeds": [
+    100
+  ],
+  "schedulers": [
+    "greedy-fixed-2",
+    "greedy-fixed-4",
+    "greedy-fixed-8",
+    "greedy-fixed-16",
+    "ppo-expanded"
+  ],
+  "overrides": {
+    "MAX_TASKS": 8
+  },
+  "workers": 2,
+  "smoke_test": true,
+  "expected_rows": 5
+}
