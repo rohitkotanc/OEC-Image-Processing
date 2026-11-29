@@ -1,0 +1,98 @@
+==========================================================================
+OEC RQ-NAC Network Simulation — Summary
+==========================================================================
+Constellation   kuiper-630: Walker 1156/34/1  (34 planes x 34 sats)
+Altitude        630 km   inclination 51.9°  orbital period 5830 s
+ISLs            +Grid, 2312 candidate links, LOS-gated (graze > 80 km) + range <= 5016 km
+                feasible on average: 2312/2312 (100.0%)
+GBSs            Tokyo, New-York, Sao-Paulo, Sydney   (min elevation 20.0°)
+Link rates      ISL 100 Mbps, GBS aggregate 2 Mbps
+Simulation      18000 s (5.0 h, 3.1 orbits) at dt = 30 s -> 601 slots
+Depths D        [2, 4, 8, 16]  payload b_q = 176 B, 352 B, 704 B, 1408 B
+
+── Contact windows ──────────────────────────────────────────
+  Tokyo       875 windows   avg   259 s   >=1 sat visible 100.0% of slots
+  New-York    1336 windows   avg   227 s   >=1 sat visible 100.0% of slots
+  Sao-Paulo   646 windows   avg   265 s   >=1 sat visible 100.0% of slots
+  Sydney      814 windows   avg   261 s   >=1 sat visible 100.0% of slots
+
+── Task load K ──────────────────────────────────────────────
+  64 tasks, 12,809,971 images total, N_k ~ U(100,000, 300,000)
+  offered load at depth-16: 144.3 Gbit  vs  total GBS capacity 144.0 Gbit  (utilization 1.00)
+  encoder pipeline: 81 img/s per satellite (12.34 ms/img measured)
+
+── Scheduler comparison (maximize images transmitted / utility) ─
+  scheduler                images  delivery%   utility  on-time%   viol%  dropped
+  mpc                  12,214,547      95.4%     64.95     88.7%   43.8%        0
+  greedy-adaptive      12,809,971     100.0%     64.12     88.7%   43.8%        0
+  greedy-fixed-2       12,809,971     100.0%     58.85     88.7%   43.8%        0
+  greedy-fixed-4       12,809,971     100.0%     62.25     88.7%   43.8%        0
+  greedy-fixed-8       12,809,971     100.0%     64.15     88.7%   43.8%        0
+  greedy-fixed-16      11,186,624      87.3%     24.43     31.3%   85.9%        0
+  mpc-hier             12,179,758      95.1%     61.40     84.3%   45.3%       16
+
+── Unified utility decomposition ────────────────────────────
+  quality source: u_q = 1 - LPIPS_q (truncation_eval.txt, 7050 FLAIR val images)
+  mode=legacy  weights  omega_Q=1.0 omega_T=0.0 omega_E=0.0 omega_F=0.0  segments=1
+  s_q = 2:0.4430  4:0.4686  8:0.4829  16:0.4961
+  scheduler           total  quality   -tardy   -cost   +fair   u_min   jain   enc kJ   tx kJ
+  mpc                64.947   64.947   -0.000  -0.000   0.000  0.5535 0.9869   4521.8   19.65
+  greedy-adaptive    64.121   64.121   -0.000  -0.000   0.000  0.5504 0.9869   4742.3   14.58
+  greedy-fixed-2     58.853   58.853   -0.000  -0.000   0.000  0.5203 0.9886   4742.3    3.61
+  greedy-fixed-4     62.254   62.254   -0.000  -0.000   0.000  0.5504 0.9886   4742.3    7.21
+  greedy-fixed-8     64.154   64.154   -0.000  -0.000   0.000  0.5671 0.9886   4742.3   14.43
+  greedy-fixed-16    24.429   24.429   -0.000  -0.000   0.000  0.0000 0.4272   4141.3   25.20
+  mpc-hier           61.396   61.396   -0.000  -0.000   0.000  0.5535 0.9822   4508.9    9.93
+  (Jain is a DIAGNOSTIC only -- it is a ratio of quadratics and
+   is not MILP-representable, so u_min is what gets optimized.)
+
+── Routing ──────────────────────────────────────────────────
+  scheduler          hops  delay ms  paths/(k,t)  frozen ok @exec  @horizon  route LPs  route s
+  mpc                   -         -            -           static         -          0     0.00
+  greedy-adaptive       -         -            -           static         -          0     0.00
+  greedy-fixed-2        -         -            -           static         -          0     0.00
+  greedy-fixed-4        -         -            -           static         -          0     0.00
+  greedy-fixed-8        -         -            -           static         -          0     0.00
+  greedy-fixed-16       -         -            -           static         -          0     0.00
+  mpc-hier              -         -            -           static         -          0     0.00
+  (frozen ok @exec = a route frozen for a macro-epoch was still
+   feasible at the slot it was USED; @horizon = across the whole
+   planning lookahead. The price of the hierarchical coupling on
+   a MOVING constellation -- GSL contacts last only ~230-265 s.)
+
+── Delay / depth mix ────────────────────────────────────────
+  mpc              mean delay    2216s  p95    3189s  depth mix 2:0 4:8 8:22 16:34
+  greedy-adaptive  mean delay    2463s  p95    3536s  depth mix 2:0 4:19 8:31 16:14
+  greedy-fixed-2   mean delay    2453s  p95    3536s  depth mix 2:64 4:0 8:0 16:0
+  greedy-fixed-4   mean delay    2453s  p95    3536s  depth mix 2:0 4:64 8:0 16:0
+  greedy-fixed-8   mean delay    2460s  p95    3536s  depth mix 2:0 4:0 8:64 16:0
+  greedy-fixed-16  mean delay    4275s  p95    7836s  depth mix 2:0 4:0 8:0 16:64
+  mpc-hier         mean delay    2678s  p95    3388s  depth mix 2:18 4:19 8:19 16:8
+
+── MPC solve-time instrumentation ───────────────────────────
+  mpc               121 solves   mean   152.0 ms   p95  1292.2 ms   max  2213.1 ms   total   18.4 s
+  mpc-hier          113 solves   mean    40.7 ms   p95   138.3 ms   max   538.5 ms   total    4.6 s
+
+Outputs in oec_scenario/: contact_windows.csv, topology_state.csv,
+tasks.csv, timeline_*.csv, task_outcomes_*.csv, solve_log_*.csv,
+plots/*.png, viewer.html (interactive simulator)
+==========================================================================
+
+==========================================================================
+Offline HiGHS upper bound (routing-relaxed: only the per-window GBS aggregate
+budget is enforced; ISL/GSL rows dropped -- valid because they never bind at
+the committed rates, and dropping rows can only raise the bound further)
+==========================================================================
+analytic ceiling (everything at best depth, instantly):    69.95
+LP bound   (continuous depth, 5-slot windows, 38976 vars):    65.66   (0.7s, status=0)
+MILP bound (integral depth, full resolution, time_limit=120s): incumbent    65.16  dual    65.23  mip_gap=0.001   (25.4s, status=0)
+
+scheduler          utility  gap to bound
+  mpc                  64.95          0.4%
+  greedy-adaptive      64.12          1.7%
+  greedy-fixed-2       58.85          9.8%
+  greedy-fixed-4       62.25          4.6%
+  greedy-fixed-8       64.15          1.6%
+  greedy-fixed-16      24.43         62.5%
+  mpc-hier             61.40          5.9%
+==========================================================================
